@@ -765,8 +765,8 @@
                     showStatus('⏳ Lendo o PDF da fatura...', 'info');
                     parsed = await parsePdfFile(file);
                 } else {
-                    const fm = file.name.match(/(\d{4})-(\d{2})-\d{2}/);
-                    parsed = { rows: parseCsvText(await file.text()), banco: 'Nubank', venc: fm ? `${fm[1]}-${fm[2]}` : null };
+                    const fm = file.name.match(/(\d{4})-(\d{2})-(\d{2})/);
+                    parsed = { rows: parseCsvText(await file.text()), banco: 'Nubank', venc: fm ? `${fm[1]}-${fm[2]}` : null, vencDia: fm ? +fm[3] : null };
                 }
                 loadTransactions(parsed, isPdf ? 'PDF' : 'CSV');
             } catch (err) {
@@ -805,7 +805,8 @@
 
         function loadTransactions(parsed, origem) {
             const rows = parsed.rows || [];
-            const valid = rows.filter(r => !/pagamento recebido|^pagamento em\b|^pagamento\s*$|^pgto\b/i.test(r.title));
+            const isPagamento = r => /pagamento recebido|^pagamento em\b|^pagamento\s*$|^pgto\b/i.test(r.title);
+            const valid = rows.filter(r => !isPagamento(r));
             if (valid.length === 0) {
                 showStatus(origem === 'PDF'
                     ? '❌ Nenhuma transação encontrada no PDF. Confira se é o PDF da fatura (com a lista de lançamentos).'
@@ -816,6 +817,16 @@
             if (!venc) { showStatus('❌ Importação cancelada: mês de vencimento não informado.', 'error'); return; }
             const banco = parsed.banco || 'Cartão';
             const id = `${banco.replace(/\s+/g, '')}-${venc}`;
+
+            // Pagamentos não são gastos, mas os feitos depois do vencimento anterior (antecipações)
+            // abatem o valor desta fatura. O pagamento da fatura anterior (até 3 dias após o vencimento dela) é ignorado.
+            let antecipados = [];
+            if (parsed.vencDia) {
+                const vencAnterior = addMonthsISO(`${venc}-${String(parsed.vencDia).padStart(2, '0')}`, -1);
+                const limite = addDaysISO(vencAnterior, 3);
+                antecipados = rows.filter(r => isPagamento(r) && r.value < 0 && r.date > limite)
+                    .map(r => ({ date: r.date, title: r.title, value: r.value }));
+            }
 
             // chave de cada lançamento: data + descrição + valor (+ ordem, para compras iguais no mesmo dia)
             const occ = {};
@@ -852,13 +863,18 @@
                 f.transactions = merged;
                 f.importadoEm = new Date().toISOString();
             }
+            f.antecipados = antecipados;
             caPerson = '__todas';
             selectFatura(id);
             const total = f.transactions.reduce((a, t) => a + t.value, 0);
+            const antec = antecipados.reduce((a, p) => a + p.value, 0);
             const detalhe = mantidas || removidas
                 ? `${novas} novo(s), ${mantidas} já existiam (divisões mantidas)${removidas ? `, ${removidas} removido(s)` : ''}`
                 : `${novas} lançamentos importados`;
-            showStatus(`✅ ${faturaLabel(f)}: ${detalhe}. Total ${fmt(total)}, confira se bate com a fatura.`, 'success');
+            const valorFatura = antec
+                ? `Gastos ${fmt(total)}, pagamento antecipado ${fmt(antec)}, valor da fatura ${fmt(total + antec)}`
+                : `Total ${fmt(total)}`;
+            showStatus(`✅ ${faturaLabel(f)}: ${detalhe}. ${valorFatura}. Confira se bate com a fatura.`, 'success');
         }
 
         function selectFatura(id) {
@@ -1063,17 +1079,19 @@
                 const date = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
                 rows.push({ date, title, value });
             });
-            const venc = detectVencimento(lines.join('\n'));
+            const vf = detectVencimento(lines.join('\n'));
+            const venc = vf ? vf.slice(0, 7) : null;
+            const vencDia = vf ? +vf.slice(8, 10) : null;
             return bbRows.length > rows.length
-                ? { rows: bbRows, banco: 'Banco do Brasil', venc }
-                : { rows, banco: 'Nubank', venc };
+                ? { rows: bbRows, banco: 'Banco do Brasil', venc, vencDia }
+                : { rows, banco: 'Nubank', venc, vencDia };
         }
 
         function detectVencimento(text) {
             let m = text.match(/vencimento[\s\S]{0,60}?(\d{2})\/(\d{2})\/(\d{4})/i);
-            if (m) return `${m[3]}-${m[2]}`;
+            if (m) return `${m[3]}-${m[2]}-${m[1]}`;
             m = text.match(/vencimento[\s\S]{0,40}?(\d{1,2})\s+(JAN|FEV|MAR|ABR|MAI|JUN|JUL|AGO|SET|OUT|NOV|DEZ)[A-Z]*\.?\s+(?:DE\s+)?(\d{4})/i);
-            if (m) return `${m[3]}-${String(MESES[m[2].toUpperCase()]).padStart(2, '0')}`;
+            if (m) return `${m[3]}-${String(MESES[m[2].toUpperCase()]).padStart(2, '0')}-${String(m[1]).padStart(2, '0')}`;
             return null;
         }
         
@@ -1333,10 +1351,25 @@
                 </div>
             `).join('') + `
                 <div class="metric">
-                    <div class="metric-label">Total Geral</div>
+                    <div class="metric-label">Total de gastos</div>
                     <div class="metric-value" style="color: #A32D2D;">R$ ${Object.values(totals).reduce((a, b) => a + b, 0).toFixed(2)}</div>
                 </div>
-            `;
+            ` + (() => {
+                const f = faturas.find(x => x.id === currentFaturaId);
+                const antec = f && f.antecipados ? f.antecipados.reduce((a, p) => a + p.value, 0) : 0;
+                if (!antec) return '';
+                const gastosTot = Object.values(totals).reduce((a, b) => a + b, 0);
+                const lista = f.antecipados.map(p => `${fmtDate(p.date)}: ${fmt(Math.abs(p.value))}`).join(', ');
+                return `
+                <div class="metric" title="Pagamentos feitos antes do vencimento: ${esc(lista)}">
+                    <div class="metric-label">Pago antecipado</div>
+                    <div class="metric-value" style="color:#388E3C;">- R$ ${Math.abs(antec).toFixed(2)}</div>
+                </div>
+                <div class="metric">
+                    <div class="metric-label">Valor da fatura</div>
+                    <div class="metric-value">R$ ${(gastosTot + antec).toFixed(2)}</div>
+                </div>`;
+            })();
             document.getElementById('metrics-container').innerHTML = metricsHtml;
             
             const peopleHtml = getAllPeople().map(p => {
@@ -1751,6 +1784,11 @@
             const last = new Date(t.getFullYear(), t.getMonth() + 1, 0).getDate();
             return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(Math.min(d, last)).padStart(2, '0')}`;
         }
+        function addDaysISO(iso, k) {
+            const [y, m, d] = iso.split('-').map(Number);
+            const t = new Date(y, m - 1, d + k);
+            return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+        }
         function fmtDate(iso) {
             if (!iso || !/^\d{4}-\d{2}-\d{2}/.test(iso)) return iso || '';
             const [y, m, d] = iso.slice(0, 10).split('-');
@@ -1785,7 +1823,7 @@
                 titular, people, gastos, promissorias,
                 categoriasExtras: categories.filter(c => !DEFAULT_CAT_NAMES.includes(c.name)),
                 faturas: faturas.map(f => ({
-                    id: f.id, banco: f.banco, venc: f.venc, importadoEm: f.importadoEm,
+                    id: f.id, banco: f.banco, venc: f.venc, importadoEm: f.importadoEm, antecipados: f.antecipados || [],
                     transactions: f.transactions.map(t => ({ key: t.key, date: t.date, title: t.title, value: t.value, category: t.category, splits: t.splits }))
                 }))
             };
