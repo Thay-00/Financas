@@ -102,6 +102,9 @@
         .tx-desc-title { font-size: 12px; color: #333; margin-bottom: 2px; font-weight: 500; }
         .tx-desc-cat { font-size: 11px; color: #999; }
         .tx-value { font-weight: 500; color: #333; text-align: right; }
+        .tx-value.credito { color: #388E3C; }
+        .tx-credito-tag { display: block; font-size: 10px; font-weight: 600; color: #388E3C; margin-top: 2px; }
+        .tx-item.credito { background: #F3FAF3; }
         .tx-owner { }
         .tx-owner select { width: 100%; padding: 5px 8px; border: 1px solid #ddd; border-radius: 4px; font-size: 11px; }
         
@@ -1124,7 +1127,7 @@
                 const isExpanded = expandedId === tx.id;
                 
                 html += `
-                    <div class="tx-item ${isExpanded ? 'expanded' : ''}" onclick="toggleExpand(${tx.id})">
+                    <div class="tx-item ${isExpanded ? 'expanded' : ''}${totalValue < 0 ? ' credito' : ''}" onclick="toggleExpand(${tx.id})">
                         <div class="tx-date">${tx.date}</div>
                         <div class="tx-desc">
                             <div class="tx-desc-title">${tx.title}</div>
@@ -1134,7 +1137,9 @@
                                 </select>
                             </div>
                         </div>
-                        <div class="tx-value">R$ ${totalValue.toFixed(2)}</div>
+                        <div class="tx-value${totalValue < 0 ? ' credito' : ''}">${totalValue < 0
+                            ? `− R$ ${Math.abs(totalValue).toFixed(2)}<span class="tx-credito-tag" title="Estorno ou crédito: este valor é descontado do total da fatura">↩ abate do total</span>`
+                            : `R$ ${totalValue.toFixed(2)}`}</div>
                         <div class="tx-owner" onclick="event.stopPropagation();">
                             <select onchange="changeSingleOwner(${tx.id}, this.value)" ${tx.splits.length > 1 ? 'title="Transação dividida. Escolha um nome para atribuir o valor inteiro a uma pessoa só."' : ''}>
                                 ${tx.splits.length > 1 ? `<option value="__dividida" selected>${tx.splits.map(s => s.owner).join(' + ')}</option>` : ''}
